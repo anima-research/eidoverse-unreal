@@ -64,8 +64,9 @@ struct FResampler
     double T = 0; float Prev = 0;
     void Run(const float* In, int32 N, double Ratio, TArray<float>& Out)
     {
-        if (N <= 0) return;
-        if (Ratio == 1.0 && T == 0) { Out.Append(In, N); Prev = In[N - 1]; return; }
+        if (!In || N <= 0 || !FMath::IsFinite(Ratio) || Ratio <= 0.0) return;
+        if (T < 0.0) T = 0.0;
+        if (Ratio == 1.0 && T == 0.0) { Out.Append(In, N); Prev = In[N - 1]; return; }
         while (T < N)
         {
             const int32 I = int32(T); const float F = float(T - I);
@@ -85,27 +86,47 @@ struct FMicRing
     std::atomic<double> DeviceRate{48000};
     void Push(const float* In, int32 N)
     {
+        if (!In || N <= 0) return;
         const uint64 W = Write.load(std::memory_order_relaxed), R = Read.load(std::memory_order_acquire);
-        if (W - R + N > Capacity) return;
+        const uint64 Used = W >= R ? (W - R) : static_cast<uint64>(Capacity);
+        if (Used >= static_cast<uint64>(Capacity) || static_cast<uint64>(N) > static_cast<uint64>(Capacity) - Used) return;
         for (int32 I = 0; I < N; ++I) Data[(W + I) % Capacity] = In[I];
-        Write.store(W + N, std::memory_order_release);
+        Write.store(W + static_cast<uint64>(N), std::memory_order_release);
     }
     int32 Drain(TArray<float>& Out)
     {
         const uint64 W = Write.load(std::memory_order_acquire), R = Read.load(std::memory_order_relaxed);
-        const int32 N = int32(W - R); const int32 Base = Out.Num(); Out.AddUninitialized(N);
+        if (W <= R) return 0;
+        const uint64 Avail = W - R;
+        const int32 N = int32(Avail > static_cast<uint64>(Capacity) ? static_cast<uint64>(Capacity) : Avail);
+        const int32 Base = Out.Num(); Out.AddUninitialized(N);
         for (int32 I = 0; I < N; ++I) Out[Base + I] = Data[(R + I) % Capacity];
-        Read.store(W, std::memory_order_release);
+        Read.store(R + static_cast<uint64>(N), std::memory_order_release);
         return N;
     }
     void Clear() { Read.store(Write.load(std::memory_order_acquire), std::memory_order_release); }
-    int32 Available() const { return int32(Write.load(std::memory_order_acquire) - Read.load(std::memory_order_relaxed)); }
-    int32 Free() const { return Capacity - int32(Write.load(std::memory_order_relaxed) - Read.load(std::memory_order_acquire)); }
+    int32 Available() const
+    {
+        const uint64 W = Write.load(std::memory_order_acquire), R = Read.load(std::memory_order_relaxed);
+        if (W <= R) return 0;
+        const uint64 Avail = W - R;
+        return int32(Avail > static_cast<uint64>(Capacity) ? static_cast<uint64>(Capacity) : Avail);
+    }
+    int32 Free() const
+    {
+        const uint64 W = Write.load(std::memory_order_relaxed), R = Read.load(std::memory_order_acquire);
+        const uint64 Used = W >= R ? (W - R) : static_cast<uint64>(Capacity);
+        return Used >= static_cast<uint64>(Capacity) ? 0 : int32(static_cast<uint64>(Capacity) - Used);
+    }
     void Pop(float* Out, int32 N)
     {
-        const uint64 R = Read.load(std::memory_order_relaxed);
-        for (int32 I = 0; I < N; ++I) Out[I] = Data[(R + I) % Capacity];
-        Read.store(R + N, std::memory_order_release);
+        if (!Out || N <= 0) return;
+        const uint64 W = Write.load(std::memory_order_acquire), R = Read.load(std::memory_order_relaxed);
+        const uint64 Avail = W >= R ? (W - R) : 0;
+        const int32 Take = int32(Avail < static_cast<uint64>(N) ? Avail : static_cast<uint64>(N));
+        for (int32 I = 0; I < Take; ++I) Out[I] = Data[(R + I) % Capacity];
+        for (int32 I = Take; I < N; ++I) Out[I] = 0.f;
+        if (Take > 0) Read.store(R + static_cast<uint64>(Take), std::memory_order_release);
     }
 };
 
