@@ -972,7 +972,7 @@ FFrameResult TickFlight(const FConfig& Cfg, FState& State, const FPilotInput& Ke
     // the shaped launch impulse (spools ~1.5s, fades by ~3s) or Space held -- normalised
     // against the config's own launch boost.
     const double Boost = Cfg.Pilot.LaunchBoost;
-    const double FromLaunch = FMath::Min(1.0, State.LaunchNow / (Boost * 0.55));
+    const double FromLaunch = Boost > 0.0 ? FMath::Clamp(State.LaunchNow / (Boost * 0.55), 0.0, 1.0) : 0.0;
     Out.WingEffort = Input.bFlap ? 1 : FromLaunch;
     if (State.Phase == EPhase::Landed || State.Phase == EPhase::Ground || State.Phase == EPhase::Ragdoll)
     {
